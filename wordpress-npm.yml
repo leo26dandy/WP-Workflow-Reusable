@@ -4,8 +4,8 @@ services:
     restart: always
     environment:
       WORDPRESS_DB_HOST: db
-      WORDPRESS_DB_USER: example_user
-      WORDPRESS_DB_PASSWORD: change_me
+      WORDPRESS_DB_USER: user_here
+      WORDPRESS_DB_PASSWORD: password_here
       WORDPRESS_DB_NAME: wordpressdb
     volumes:
       - wordpress:/var/www/html
@@ -18,8 +18,8 @@ services:
     restart: always
     environment:
       MYSQL_DATABASE: wordpressdb
-      MYSQL_USER: example_user
-      MYSQL_PASSWORD: change_me
+      MYSQL_USER: user_here
+      MYSQL_PASSWORD: password_here
       MYSQL_RANDOM_ROOT_PASSWORD: '1'
     volumes:
       - db:/var/lib/mysql
