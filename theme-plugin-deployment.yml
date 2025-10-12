@@ -3,7 +3,7 @@ name: Deploy Theme & Plugin to Development
 on:
   push:
     branches:
-      - dev-stable  # Development deployment
+      - dev  # Development deployment
   workflow_dispatch:  # Allow manual triggers
     inputs:
       environment:
@@ -22,7 +22,7 @@ on:
 jobs:
   deploy:
     runs-on: ubuntu-latest
-    environment: ${{ github.ref_name == 'dev-stable' && 'development' }}
+    environment: ${{ github.ref_name == 'dev' && 'development' }}
     
     env:
       # Directory settings
@@ -56,15 +56,15 @@ jobs:
         run: |
           if [[ "${{ github.ref_name }}" == "dev-stable" ]] || [[ "${{ inputs.environment }}" == "development" ]]; then
             echo "ENVIRONMENT=development" >> $GITHUB_OUTPUT
-            echo "SSH_HOST=${{ secrets.HOSTINGER_SSH_HOST }}" >> $GITHUB_OUTPUT
-            echo "SSH_USER=${{ secrets.HOSTINGER_SSH_USER }}" >> $GITHUB_OUTPUT
-            echo "SSH_PORT=${{ secrets.HOSTINGER_SSH_PORT || '22' }}" >> $GITHUB_OUTPUT
-            echo "DEPLOY_PATH=${{ secrets.HOSTINGER_PATH }}" >> $GITHUB_OUTPUT
-            echo "SITE_URL=https://example.com" >> $GITHUB_OUTPUT
-            echo "FILE_OWNER=${{ secrets.HOSTINGER_OWNER || 'team_3:team_3' }}" >> $GITHUB_OUTPUT
-            echo "SSH_KEY_SECRET=HOSTINGER_SSH_KEY" >> $GITHUB_OUTPUT
-            THEME_DEPLOY_PATH="${{ secrets.HOSTINGER_PATH }}/${THEME_SUBDIR}"
-            PLUGIN_DEPLOY_PATH="${{ secrets.HOSTINGER_PATH }}/${PLUGIN_SUBDIR}"
+            echo "SSH_HOST=${{ secrets.SERVER_SSH_HOST }}" >> $GITHUB_OUTPUT
+            echo "SSH_USER=${{ secrets.SERVER_SSH_USER }}" >> $GITHUB_OUTPUT
+            echo "SSH_PORT=${{ secrets.SERVER_SSH_PORT || '22' }}" >> $GITHUB_OUTPUT
+            echo "DEPLOY_PATH=${{ secrets.SERVER_PATH }}" >> $GITHUB_OUTPUT
+            echo "SITE_URL=https://dashboard.abc.com" >> $GITHUB_OUTPUT
+            echo "FILE_OWNER=${{ secrets.SERVER_OWNER || 'team_3:team_3' }}" >> $GITHUB_OUTPUT
+            echo "SSH_KEY_SECRET=SERVER_SSH_KEY" >> $GITHUB_OUTPUT
+            THEME_DEPLOY_PATH="${{ secrets.SERVER_PATH }}/${THEME_SUBDIR}"
+            PLUGIN_DEPLOY_PATH="${{ secrets.SERVER_PATH }}/${PLUGIN_SUBDIR}"
           fi
           
           echo "THEME_DEPLOY_PATH=${THEME_DEPLOY_PATH}" >> $GITHUB_OUTPUT
@@ -150,7 +150,7 @@ jobs:
       - name: Set up SSH key and known hosts
         uses: webfactory/ssh-agent@v0.9.0
         with:
-          ssh-private-key: ${{ steps.env-setup.outputs.SSH_KEY_SECRET == 'PRODUCTION_HOSTINGER_SSH_KEY' && secrets.PRODUCTION_HOSTINGER_SSH_KEY || secrets.HOSTINGER_SSH_KEY }}
+          ssh-private-key: ${{ steps.env-setup.outputs.SSH_KEY_SECRET == 'PRODUCTION_SERVER_SSH_KEY' && secrets.PRODUCTION_SERVER_SSH_KEY || secrets.SERVER_SSH_KEY }}
 
       - name: Add server to known hosts
         run: |
