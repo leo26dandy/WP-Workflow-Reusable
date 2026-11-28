@@ -121,7 +121,12 @@ If your theme is at the repository root, move it into `wp-content/themes/<name>`
 ### One deploy at a time per site
 
 The deploy job uses the concurrency group `wp-deploy-<ssh_host>-<ssh_port>-<remote_path>` with
-`cancel-in-progress: false`. A second deploy to the same site waits until the first one ends.
+`cancel-in-progress: false`. So only **one deploy per site runs at a time**. A second deploy to the same site
+is **queued**: it waits until the running one ends. The running deploy is **never cancelled**.
+
+GitHub keeps only one waiting run per group. If a third deploy starts while one is running and one is waiting,
+the older waiting run is cancelled (it never started, so nothing on the server changes) and the newest one
+waits instead.
 
 - The lock is per site, not per theme or plugin folder. A theme-only run and a theme + plugin run would get
   different per-folder groups, but both write the same theme folder. A per-site lock stops that.
