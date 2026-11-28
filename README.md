@@ -37,11 +37,14 @@ see a mix of old and new files. This workflow does **not** do atomic releases, s
    ```
    If the port is not 22, the lines start with `[your-server.example.com]:2222`. That is correct.
 3. In your WordPress repository, open **Settings > Environments**. Create `production` (add required
-   reviewers) and `development`. In each environment add:
-   - secret `SSH_PRIVATE_KEY`: the content of `deploy_key`
-   - secret `SSH_KNOWN_HOSTS`: the content of `known_hosts`
-   - variables `SSH_HOST`, `SSH_USER`, `REMOTE_PATH`
-4. Add `.github/workflows/deploy.yml` to your repository:
+   reviewers). In the environment add two secrets:
+   - `SSH_PRIVATE_KEY`: the content of `deploy_key`
+   - `SSH_KNOWN_HOSTS`: the content of `known_hosts`
+4. Open **Settings > Secrets and variables > Actions > Variables** and add **repository** variables
+   `PROD_SSH_HOST`, `PROD_SSH_USER` and `PROD_REMOTE_PATH`.
+   (They must be repository variables. A job that calls a reusable workflow cannot set `environment:`,
+   so it cannot read environment variables in `with:`.)
+5. Add `.github/workflows/deploy.yml` to your repository:
 
 ```yaml
 name: Deploy
@@ -58,12 +61,16 @@ jobs:
     uses: leo26dandy/WP-Workflow-Reusable/.github/workflows/wp-deploy.yml@v1
     with:
       environment: production
-      ssh_host: ${{ vars.SSH_HOST }}
-      ssh_user: ${{ vars.SSH_USER }}
-      remote_path: ${{ vars.REMOTE_PATH }}
+      ssh_host: ${{ vars.PROD_SSH_HOST }}
+      ssh_user: ${{ vars.PROD_SSH_USER }}
+      remote_path: ${{ vars.PROD_REMOTE_PATH }}
       theme_path: wp-content/themes/my-theme
-    secrets: inherit
+    secrets:
+      SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+      SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
 ```
+
+`@v1` works after the first release is tagged. Until then, use a commit SHA of this repository.
 
 A longer example (production + development, plugin, Composer, npm) is in
 [`examples/caller.yml`](examples/caller.yml).
@@ -77,7 +84,7 @@ A longer example (production + development, plugin, Composer, npm) is in
 | `ssh_user` | string | required | SSH user on the server. |
 | `ssh_port` | number | `22` | SSH port. |
 | `remote_path` | string | required | Absolute path of the WordPress root on the server (the folder with `wp-config.php`). |
-| `theme_path` | string | `""` | Theme folder, relative to the repo root **and** to `remote_path`, for example `wp-content/themes/my-theme`. |
+| `theme_path` | string | `""` | Theme folder, relative to the repo root **and** to `remote_path`, for example `wp-content/themes/my-theme`. Must be one theme folder (see the warning below). |
 | `plugin_path` | string | `""` | Plugin folder, relative to the repo root **and** to `remote_path`. Set `theme_path`, `plugin_path`, or both. |
 | `composer_dir` | string | `""` | Folder to run `composer install --no-dev` in. Empty = skip. |
 | `php_version` | string | `"8.3"` | PHP version for Composer. |
@@ -87,10 +94,16 @@ A longer example (production + development, plugin, Composer, npm) is in
 | `file_owner` | string | `""` | `user` or `user:group` for `sudo -n chown -R` after deploy. Empty = no chown. |
 | `fix_permissions` | boolean | `true` | Set 755 on folders and 644 on files after deploy. |
 | `backup` | boolean | `true` | Back up the server folders before deploy, and restore them if the deploy fails. |
-| `backup_dir` | string | `""` | Backup folder on the server. Empty = `$HOME/.wp-deploy-backups`. |
-| `backup_keep` | number | `5` | Number of backups to keep. |
+| `backup_dir` | string | `""` | Absolute backup folder on the server. Empty = `$HOME/.wp-deploy-backups`. |
+| `backup_keep` | number | `5` | Number of backups to keep. Only backup folders made by this workflow are removed. |
 | `wp_cache_flush` | boolean | `false` | Run `wp cache flush` after deploy. WP-CLI must be installed on the server. |
 | `timeout_minutes` | number | `30` | Job timeout. |
+
+**Warning:** rsync runs with `--delete`. Every file in the target folder on the server that is not in your
+repository folder is deleted. So `theme_path` and `plugin_path` must point to **one** theme or plugin folder.
+The workflow refuses `.`, `wp-content`, `wp-content/themes`, `wp-content/plugins`, `wp-content/mu-plugins`,
+`wp-content/uploads`, `wp-admin` and `wp-includes`. If your theme is at the repository root, move it into a
+subfolder first.
 
 ## Secrets
 
@@ -99,15 +112,12 @@ A longer example (production + development, plugin, Composer, npm) is in
 | `SSH_PRIVATE_KEY` | yes | Private key of the deploy key pair. |
 | `SSH_KNOWN_HOSTS` | yes | The server's `known_hosts` line(s). The deploy stops if this is empty or the host key does not match. |
 
-Both can be repository secrets or environment secrets. Pass them with `secrets: inherit`, or by name:
+Both can be repository secrets or environment secrets. The caller must always pass them by name
+(as in the example above). If the GitHub environment has a secret with the same name, the deploy job uses
+the environment secret.
 
-```yaml
-    secrets:
-      SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
-      SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
-```
-
-If a secret with the same name exists in the GitHub environment, the environment secret is used.
+`secrets: inherit` also works, but only when your repository is in the same organization or enterprise
+as this one.
 
 ## Server requirements
 
@@ -135,7 +145,9 @@ Changes are listed in [CHANGELOG.md](CHANGELOG.md).
 
 ## Local development server (optional)
 
-[`examples/docker/docker-compose.yml`](examples/docker/docker-compose.yml) starts WordPress + MySQL for local tests.
+[`examples/docker/docker-compose.yml`](examples/docker/docker-compose.yml) starts WordPress + MySQL.
+It joins an external Docker network `nginx-proxy-manager_npm_network` (for Nginx Proxy Manager). Create that
+network first (`docker network create nginx-proxy-manager_npm_network`), or remove it from the file.
 Change the placeholder passwords before you use it.
 
 ## Moving from the old templates

@@ -4,8 +4,12 @@
 # Before the first run:
 # 1. Create GitHub environments "production" and "development"
 #    (Settings > Environments). Add required reviewers to "production".
-# 2. In each environment add the secrets SSH_PRIVATE_KEY and SSH_KNOWN_HOSTS,
-#    and the variables SSH_HOST, SSH_USER and REMOTE_PATH.
+# 2. In EACH environment add the secrets SSH_PRIVATE_KEY and SSH_KNOWN_HOSTS.
+#    The deploy job runs in that environment, so it gets that environment's values.
+# 3. Add REPOSITORY variables (Settings > Secrets and variables > Actions >
+#    Variables): PROD_SSH_HOST, PROD_SSH_USER, PROD_REMOTE_PATH, DEV_SSH_HOST,
+#    DEV_SSH_USER, DEV_REMOTE_PATH. (A job that calls a reusable workflow
+#    cannot read environment variables in "with:".)
 name: Deploy
 
 on:
@@ -21,24 +25,29 @@ jobs:
     uses: leo26dandy/WP-Workflow-Reusable/.github/workflows/wp-deploy.yml@v1
     with:
       environment: production
-      ssh_host: ${{ vars.SSH_HOST }}
-      ssh_user: ${{ vars.SSH_USER }}
-      remote_path: ${{ vars.REMOTE_PATH }}
+      ssh_host: ${{ vars.PROD_SSH_HOST }}
+      ssh_user: ${{ vars.PROD_SSH_USER }}
+      remote_path: ${{ vars.PROD_REMOTE_PATH }}
       theme_path: wp-content/themes/my-theme
       plugin_path: wp-content/plugins/my-plugin
       composer_dir: wp-content/plugins/my-plugin
       npm_dir: wp-content/themes/my-theme
-    # Environment secrets are read inside the reusable workflow.
-    secrets: inherit
+    # Pass the secrets by name. Inside the reusable workflow the
+    # environment secret with the same name is used.
+    secrets:
+      SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+      SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
 
   development:
     if: github.ref == 'refs/heads/dev'
     uses: leo26dandy/WP-Workflow-Reusable/.github/workflows/wp-deploy.yml@v1
     with:
       environment: development
-      ssh_host: ${{ vars.SSH_HOST }}
-      ssh_user: ${{ vars.SSH_USER }}
-      remote_path: ${{ vars.REMOTE_PATH }}
+      ssh_host: ${{ vars.DEV_SSH_HOST }}
+      ssh_user: ${{ vars.DEV_SSH_USER }}
+      remote_path: ${{ vars.DEV_REMOTE_PATH }}
       theme_path: wp-content/themes/my-theme
       backup: false
-    secrets: inherit
+    secrets:
+      SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+      SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}

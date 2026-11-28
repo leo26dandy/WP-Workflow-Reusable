@@ -68,7 +68,7 @@ on:
         type: boolean
         default: true
       backup_dir:
-        description: Backup folder on the server. Empty = $HOME/.wp-deploy-backups.
+        description: Absolute backup folder on the server. Empty = $HOME/.wp-deploy-backups. Only folders this workflow made are pruned.
         type: string
         default: ""
       backup_keep:
@@ -153,16 +153,31 @@ jobs:
           fi
           [[ -n "$THEME_PATH" || -n "$PLUGIN_PATH" ]] || fail "Set theme_path, plugin_path, or both."
 
+          if [[ -n "$BACKUP_DIR" ]]; then
+            [[ "$BACKUP_DIR" == /* && "$BACKUP_DIR" != *..* ]] || fail "backup_dir must be an absolute path without '..'."
+          fi
+
+          # Plain relative path: a/b/c, no leading ./ or /, no trailing /, no . or .. parts.
+          path_re='^[A-Za-z0-9_-][A-Za-z0-9._-]*(/[A-Za-z0-9_-][A-Za-z0-9._-]*)*$'
           check_dir() {
             local name="$1" dir="$2"
             [[ -z "$dir" ]] && return 0
-            [[ "$dir" != /* && "$dir" != *..* ]] || fail "$name must be relative and must not contain '..': $dir"
+            [[ "$dir" =~ $path_re ]] \
+              || fail "$name must be a plain relative path like wp-content/themes/my-theme (no ./, .., or trailing /): $dir"
             [[ -d "$dir" ]] || fail "$name not found in the repository: $dir"
           }
           check_dir theme_path "$THEME_PATH"
           check_dir plugin_path "$PLUGIN_PATH"
           check_dir composer_dir "$COMPOSER_DIR"
           check_dir npm_dir "$NPM_DIR"
+
+          # rsync --delete runs on these folders. Never allow a shared WordPress folder.
+          for p in "$THEME_PATH" "$PLUGIN_PATH"; do
+            case "$p" in
+              wp-content | wp-content/themes | wp-content/plugins | wp-content/mu-plugins | wp-content/uploads | wp-admin | wp-includes)
+                fail "Refusing to deploy with --delete into a shared WordPress folder: $p. Point to one theme or plugin folder." ;;
+            esac
+          done
           echo "Inputs are valid. Environment: $ENVIRONMENT"
 
       - name: Set up PHP and Composer
@@ -298,8 +313,8 @@ jobs:
               echo "No existing $dir (first deploy)."
             fi
           done
-          # Keep only the newest backups.
-          find "$root" -mindepth 1 -maxdepth 1 -type d -printf '%T@ %p\n' \
+          # Keep only the newest backups. Only folders made by this workflow (<run id>-<attempt>) are removed.
+          find "$root" -mindepth 1 -maxdepth 1 -type d -regextype posix-extended -regex '.*/[0-9]+-[0-9]+' -printf '%T@ %p\n' \
             | sort -rn | tail -n +"$((keep + 1))" | cut -d' ' -f2- \
             | while IFS= read -r old; do rm -rf -- "$old"; done
           REMOTE
