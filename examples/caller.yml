@@ -7,9 +7,10 @@
 #    "production". The protection rules live here, in the calling repository.
 # 2. Add REPOSITORY (or organization) secrets (Settings > Secrets and
 #    variables > Actions > Secrets): PROD_SSH_PRIVATE_KEY, PROD_SSH_KNOWN_HOSTS,
-#    DEV_SSH_PRIVATE_KEY, DEV_SSH_KNOWN_HOSTS. Not environment secrets: a job
-#    that calls a reusable workflow cannot set "environment:", so its
-#    "secrets:" block cannot read environment secrets.
+#    DEV_SSH_PRIVATE_KEY, DEV_SSH_KNOWN_HOSTS, and pass them by name below.
+#    This job cannot set "environment:" (a job with "uses:" never can); the
+#    deploy job inside the reusable workflow sets it from the input. An
+#    environment secret with the same name would win over the passed value.
 # 3. Add REPOSITORY variables (Settings > Secrets and variables > Actions >
 #    Variables): PROD_SSH_HOST, PROD_SSH_USER, PROD_REMOTE_PATH, DEV_SSH_HOST,
 #    DEV_SSH_USER, DEV_REMOTE_PATH. (A job that calls a reusable workflow

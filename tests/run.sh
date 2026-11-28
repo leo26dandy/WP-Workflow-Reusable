@@ -68,7 +68,7 @@ for p in wp-includes wp-admin wp-content/uploads/2026 a wp-content wp-content/th
 done
 
 plugin_msg="plugin_path must be one folder"
-for p in wp-includes wp-content/plugins wp-content/plugins/.. wp-content/mu-plugins \
+for p in wp-includes wp-admin wp-content/uploads/2026 a wp-content/plugins wp-content/plugins/.. wp-content/mu-plugins \
   wp-content/mu-plugins/.. wp-content/mu-plugins/. wp-content/themes/my-theme ../x; do
   validate fail "" "$p" "$plugin_msg"
 done

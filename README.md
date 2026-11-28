@@ -41,7 +41,7 @@ see a mix of old and new files. This workflow does **not** do atomic releases, s
 3. In your WordPress repository, open **Settings > Environments** and create `production`. Add
    required reviewers there. These protection rules belong to **your** repository, not to this one.
 4. Open **Settings > Secrets and variables > Actions > Secrets** and add two **repository** secrets
-   (or organization secrets). See [Secrets](#secrets) for why not environment secrets.
+   (or organization secrets). See [Secrets](#secrets) for how environment secrets behave.
    - `SSH_PRIVATE_KEY`: the content of `deploy_key`
    - `SSH_KNOWN_HOSTS`: the content of `known_hosts`
 5. Open **Settings > Secrets and variables > Actions > Variables** and add **repository** variables
@@ -141,11 +141,18 @@ The deploy job uses the concurrency group `wp-deploy-<ssh_host>-<ssh_port>-<remo
 Both are `required: true`, and the deploy also stops if a value is empty.
 
 **Where to store them:** as **repository** secrets (or organization secrets). Pass them by name in
-`secrets:`, as in the example above. Do not store them only as environment secrets: the caller's `secrets:`
-block is read in the caller job, and a job that calls a reusable workflow cannot set `environment:`. So
-`${{ secrets.SSH_PRIVATE_KEY }}` there sees only repository and organization secrets, and an
-environment-only secret arrives empty. If production and development need different keys, use different
+`secrets:`, as in the example above. If production and development need different keys, use different
 repository secret names (for example `PROD_SSH_PRIVATE_KEY`) and pass them as `SSH_PRIVATE_KEY`.
+
+How environment secrets behave here (from the GitHub docs on reusable workflows):
+
+- The job that calls a reusable workflow cannot set `environment:`. The deploy job inside this workflow sets
+  it, from the `environment` input.
+- The caller must always pass the secret, by name or with `secrets: inherit`. A secret that is not passed is
+  an empty string inside the workflow.
+- If the environment has a secret with the same name as a repository or organization secret, the
+  **environment secret wins** in the deploy job. So do not keep two different values under one name, or the
+  key you see in the repository secrets is not the one that is used.
 
 `secrets: inherit` also works, but only when your repository is in the same organization or enterprise
 as this one.
