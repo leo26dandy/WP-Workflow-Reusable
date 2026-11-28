@@ -8,7 +8,7 @@ on:
   workflow_call:
     inputs:
       environment:
-        description: GitHub environment name (for example production or development). It also sets the protection rules and environment secrets.
+        description: GitHub environment name in the caller's repository (for example production). Must not be empty. Its protection rules (such as required reviewers) apply to the deploy job.
         type: string
         required: true
       ssh_host:
@@ -28,11 +28,11 @@ on:
         type: string
         required: true
       theme_path:
-        description: Theme folder, relative to the repo root and to remote_path (for example wp-content/themes/my-theme). Empty = no theme.
+        description: One theme folder, wp-content/themes/<name>, relative to the repo root and to remote_path. Empty = no theme.
         type: string
         default: ""
       plugin_path:
-        description: Plugin folder, relative to the repo root and to remote_path (for example wp-content/plugins/my-plugin). Empty = no plugin.
+        description: One plugin folder, wp-content/plugins/<name> or wp-content/mu-plugins/<name>, relative to the repo root and to remote_path. Empty = no plugin.
         type: string
         default: ""
       composer_dir:
@@ -60,7 +60,7 @@ on:
         type: string
         default: ""
       fix_permissions:
-        description: Set 755 on folders and 644 on files after deploy.
+        description: After deploy, run "chmod -R u=rwX,go=rX". Folders become 755, files 644, and files that already had an execute bit (such as vendor/bin tools) become 755.
         type: boolean
         default: true
       backup:
@@ -85,11 +85,11 @@ on:
         default: 30
     secrets:
       SSH_PRIVATE_KEY:
-        description: Private key of the deploy key pair. Can also be an environment secret.
-        required: false
+        description: Private key of the deploy key pair. Store it as a repository or organization secret and pass it by name.
+        required: true
       SSH_KNOWN_HOSTS:
-        description: The server's known_hosts line(s), from "ssh-keyscan" checked by you. Can also be an environment secret.
-        required: false
+        description: The server's known_hosts line(s), from "ssh-keyscan" checked by you. Store it as a repository or organization secret and pass it by name.
+        required: true
 
 permissions:
   contents: read
@@ -102,8 +102,12 @@ jobs:
     # cannot deploy to one environment under the rules of another.
     environment: ${{ inputs.environment }}
     timeout-minutes: ${{ inputs.timeout_minutes }}
+    # One deploy at a time per site (host + port + WordPress root). This is wider
+    # than one lock per theme or plugin folder, so two runs can never rsync
+    # --delete the same folder at the same time, even when their target lists
+    # only overlap. ssh_host is never a secret here: "with:" cannot read secrets.
     concurrency:
-      group: wp-deploy-${{ inputs.environment }}
+      group: wp-deploy-${{ inputs.ssh_host }}-${{ inputs.ssh_port }}-${{ inputs.remote_path }}
       cancel-in-progress: false
     defaults:
       run:
@@ -140,13 +144,15 @@ jobs:
           set -euo pipefail
           fail() { echo "::error::$*"; exit 1; }
 
+          # An empty environment would run the job with no protection rules.
+          [[ -n "$ENVIRONMENT" ]] || fail "environment is empty. Set it to a GitHub environment of the calling repository."
           [[ "$HAS_KEY" == "true" ]] || fail "Secret SSH_PRIVATE_KEY is empty."
           [[ "$HAS_KNOWN_HOSTS" == "true" ]] || fail "Secret SSH_KNOWN_HOSTS is empty. Host key checking is required."
           [[ "$SSH_HOST" =~ ^[A-Za-z0-9._:-]+$ ]] || fail "ssh_host has invalid characters."
           [[ "$SSH_USER" =~ ^[A-Za-z0-9._-]+$ ]] || fail "ssh_user has invalid characters."
           [[ "$SSH_PORT" =~ ^[0-9]+$ ]] || fail "ssh_port must be a number."
           [[ "$BACKUP_KEEP" =~ ^[1-9][0-9]*$ ]] || fail "backup_keep must be 1 or more."
-          [[ "$REMOTE_PATH" == /* && "$REMOTE_PATH" != "/" ]] || fail "remote_path must be an absolute path and not /."
+          [[ "$REMOTE_PATH" == /* && "$REMOTE_PATH" != */ ]] || fail "remote_path must be an absolute path without a trailing / (and not /)."
           [[ "$REMOTE_PATH" != *..* ]] || fail "remote_path must not contain '..'."
           if [[ -n "$FILE_OWNER" ]]; then
             [[ "$FILE_OWNER" =~ ^[A-Za-z0-9._-]+(:[A-Za-z0-9._-]+)?$ ]] || fail "file_owner must look like user or user:group."
@@ -166,18 +172,27 @@ jobs:
               || fail "$name must be a plain relative path like wp-content/themes/my-theme (no ./, .., or trailing /): $dir"
             [[ -d "$dir" ]] || fail "$name not found in the repository: $dir"
           }
-          check_dir theme_path "$THEME_PATH"
-          check_dir plugin_path "$PLUGIN_PATH"
           check_dir composer_dir "$COMPOSER_DIR"
           check_dir npm_dir "$NPM_DIR"
 
-          # rsync --delete runs on these folders. Never allow a shared WordPress folder.
-          for p in "$THEME_PATH" "$PLUGIN_PATH"; do
-            case "$p" in
-              wp-content | wp-content/themes | wp-content/plugins | wp-content/mu-plugins | wp-content/uploads | wp-admin | wp-includes)
-                fail "Refusing to deploy with --delete into a shared WordPress folder: $p. Point to one theme or plugin folder." ;;
-            esac
-          done
+          # rsync --delete runs on the theme and plugin folders, so they are an
+          # allowlist: exactly one folder below themes/, plugins/ or mu-plugins/.
+          if [[ -n "$THEME_PATH" && "$THEME_PATH" == "$PLUGIN_PATH" ]]; then
+            fail "theme_path and plugin_path must be different folders."
+          fi
+          check_target() {
+            local name="$1" dir="$2" re="$3" form="$4"
+            [[ -z "$dir" ]] && return 0
+            # The regex has no "/" in the last part, so this is the folder name.
+            local slug="${dir##*/}"
+            [[ "$dir" =~ $re && "$slug" != "." && "$slug" != ".." ]] \
+              || fail "$name must be one folder: $form. Got: $dir"
+            [[ -d "$dir" ]] || fail "$name not found in the repository: $dir"
+          }
+          check_target theme_path "$THEME_PATH" '^wp-content/themes/[A-Za-z0-9._-]+$' \
+            "wp-content/themes/<name>"
+          check_target plugin_path "$PLUGIN_PATH" '^wp-content/(plugins|mu-plugins)/[A-Za-z0-9._-]+$' \
+            "wp-content/plugins/<name> or wp-content/mu-plugins/<name>"
           echo "Inputs are valid. Environment: $ENVIRONMENT"
 
       - name: Set up PHP and Composer
@@ -333,6 +348,9 @@ jobs:
             name="${targets[i]}"; src="${targets[i + 1]}"; dest="$REMOTE_PATH/$src"
             echo "Deploying $name: $src -> $dest"
             remote_cmd mkdir -p "$dest"
+            # Trailing "/" on both sides: sync the contents of this one folder.
+            # --delete never reaches its parent (for example the loose files
+            # and loader in wp-content/mu-plugins).
             for attempt in 1 2 3; do
               if rsync "${rsync_args[@]}" "$src/" "deploy-target:$dest/"; then
                 break
@@ -346,8 +364,9 @@ jobs:
             done
 
             if [[ "$FIX_PERMISSIONS" == "true" ]]; then
-              remote_cmd find "$dest" -type d -exec chmod 755 {} +
-              remote_cmd find "$dest" -type f -exec chmod 644 {} +
+              # Folders 755, files 644. "X" keeps the execute bit on files that
+              # already have one (vendor/bin, scripts), so they stay 755.
+              remote_cmd chmod -R u=rwX,go=rX "$dest"
             fi
             if [[ -n "$FILE_OWNER" ]]; then
               remote_cmd sudo -n chown -R "$FILE_OWNER" "$dest" \

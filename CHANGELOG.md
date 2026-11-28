@@ -14,11 +14,20 @@ and versions follow [Semantic Versioning](https://semver.org/).
 - Optional `wp cache flush` (WP-CLI), `chown` (`file_owner`) and file mode fix.
 - Required `SSH_KNOWN_HOSTS` secret. The server host key is always checked.
 - Lint CI: actionlint with shellcheck on every pull request.
+- `tests/run.sh` (run in CI): runs the real "Validate inputs" and "Deploy" scripts against bad and good paths
+  and a local fake server. It checks that files next to the target folder (such as `mu-plugins/loader.php`)
+  survive `rsync --delete`, and that execute bits are kept.
+- `plugin_path` accepts `wp-content/mu-plugins/<name>`.
 - `examples/caller.yml` and `examples/docker/docker-compose.yml`.
 
 ### Changed
 - One `environment` input picks both the deploy target and the GitHub environment rules.
 - Actions pinned to full commit SHAs, on Node 24 versions. The runner is `ubuntu-24.04`.
+- Concurrency is per site (`ssh_host` + `ssh_port` + `remote_path`), not per environment, with
+  `cancel-in-progress: false`.
+- `fix_permissions` runs `chmod -R u=rwX,go=rX`, so files that already have an execute bit keep it.
+- Secrets `SSH_PRIVATE_KEY` and `SSH_KNOWN_HOSTS` are `required: true`. The docs say to store them as
+  repository or organization secrets and pass them by name.
 
 ### Removed
 - Old copy-paste templates: `WP_Workflow.yml`, `theme-deploy.yaml`, `plugin-deploy.yml`,
@@ -29,3 +38,8 @@ and versions follow [Semantic Versioning](https://semver.org/).
 - No `${{ }}` inside scripts and no `eval`. All values go through `env:` and are quoted.
 - `permissions: contents: read`, `persist-credentials: false`, and the key file is deleted after the job.
 - The cache step no longer deletes `object-cache.php` or cache folders.
+- `theme_path` and `plugin_path` are an allowlist: `wp-content/themes/<name>`, `wp-content/plugins/<name>` or
+  `wp-content/mu-plugins/<name>`, with `<name>` not `.` or `..`, and the two must differ. Any other path is
+  refused, so `rsync --delete` cannot run on a shared folder.
+- An empty `environment` input is refused, so the job never runs without environment protection.
+- `remote_path` with a trailing `/` is refused.

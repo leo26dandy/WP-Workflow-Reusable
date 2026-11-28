@@ -7,7 +7,9 @@ to your own server with **SSH + rsync**.
 - The server host key is always checked (`SSH_KNOWN_HOSTS` secret, `StrictHostKeyChecking yes`).
 - A backup is made on the server before each deploy. If the deploy fails, the backup is restored.
 - One `environment` input picks both the target and the GitHub environment rules, such as
-  required reviewers for production.
+  required reviewers for production. The rules live in the environments of **your** (the calling)
+  repository.
+- Only one deploy runs at a time per site (host + port + WordPress root).
 - Optional `wp cache flush` with WP-CLI.
 
 ## How a deploy works
@@ -17,7 +19,7 @@ to your own server with **SSH + rsync**.
 3. Connect over SSH and check the server host key.
 4. Copy the current theme or plugin folder on the server to a backup folder.
 5. `rsync --delete` the folder from your repository to the server (3 tries).
-6. Optional: set file modes (755 for folders, 644 for files), `chown`, and `wp cache flush`.
+6. Optional: set file modes (`chmod -R u=rwX,go=rX`), `chown`, and `wp cache flush`.
 7. If any step in 4 to 6 fails, restore the backup.
 
 **Downtime note:** rsync writes into the live folder. During the copy (usually a few seconds), the site can
@@ -36,15 +38,17 @@ see a mix of old and new files. This workflow does **not** do atomic releases, s
    ssh-keygen -lf known_hosts
    ```
    If the port is not 22, the lines start with `[your-server.example.com]:2222`. That is correct.
-3. In your WordPress repository, open **Settings > Environments**. Create `production` (add required
-   reviewers). In the environment add two secrets:
+3. In your WordPress repository, open **Settings > Environments** and create `production`. Add
+   required reviewers there. These protection rules belong to **your** repository, not to this one.
+4. Open **Settings > Secrets and variables > Actions > Secrets** and add two **repository** secrets
+   (or organization secrets). See [Secrets](#secrets) for why not environment secrets.
    - `SSH_PRIVATE_KEY`: the content of `deploy_key`
    - `SSH_KNOWN_HOSTS`: the content of `known_hosts`
-4. Open **Settings > Secrets and variables > Actions > Variables** and add **repository** variables
+5. Open **Settings > Secrets and variables > Actions > Variables** and add **repository** variables
    `PROD_SSH_HOST`, `PROD_SSH_USER` and `PROD_REMOTE_PATH`.
    (They must be repository variables. A job that calls a reusable workflow cannot set `environment:`,
    so it cannot read environment variables in `with:`.)
-5. Add `.github/workflows/deploy.yml` to your repository:
+6. Add `.github/workflows/deploy.yml` to your repository:
 
 ```yaml
 name: Deploy
@@ -65,6 +69,7 @@ jobs:
       ssh_user: ${{ vars.PROD_SSH_USER }}
       remote_path: ${{ vars.PROD_REMOTE_PATH }}
       theme_path: wp-content/themes/my-theme
+    # Repository (or organization) secrets, passed by name.
     secrets:
       SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
       SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
@@ -79,20 +84,20 @@ A longer example (production + development, plugin, Composer, npm) is in
 
 | Input | Type | Default | Description |
 |---|---|---|---|
-| `environment` | string | required | GitHub environment name, for example `production`. It sets the protection rules and environment secrets. |
+| `environment` | string | required | GitHub environment name in your repository, for example `production`. Its protection rules apply to the deploy job. Must not be empty: an empty value would run the job with no protection, so the workflow stops. |
 | `ssh_host` | string | required | Server host name or IP. |
 | `ssh_user` | string | required | SSH user on the server. |
 | `ssh_port` | number | `22` | SSH port. |
-| `remote_path` | string | required | Absolute path of the WordPress root on the server (the folder with `wp-config.php`). |
-| `theme_path` | string | `""` | Theme folder, relative to the repo root **and** to `remote_path`, for example `wp-content/themes/my-theme`. Must be one theme folder (see the warning below). |
-| `plugin_path` | string | `""` | Plugin folder, relative to the repo root **and** to `remote_path`. Set `theme_path`, `plugin_path`, or both. |
+| `remote_path` | string | required | Absolute path of the WordPress root on the server (the folder with `wp-config.php`), without a trailing `/`. |
+| `theme_path` | string | `""` | One theme folder, `wp-content/themes/<name>`, relative to the repo root **and** to `remote_path`. See the warning below. |
+| `plugin_path` | string | `""` | One plugin folder, `wp-content/plugins/<name>` or `wp-content/mu-plugins/<name>`, relative to the repo root **and** to `remote_path`. Set `theme_path`, `plugin_path`, or both. |
 | `composer_dir` | string | `""` | Folder to run `composer install --no-dev` in. Empty = skip. |
 | `php_version` | string | `"8.3"` | PHP version for Composer. |
 | `npm_dir` | string | `""` | Folder to run `npm ci` (or `npm install` without a lock file) in. Empty = skip. |
 | `npm_build_script` | string | `build` | npm script to run after install. Empty = no build. |
 | `node_version` | string | `"24"` | Node.js version for npm. |
 | `file_owner` | string | `""` | `user` or `user:group` for `sudo -n chown -R` after deploy. Empty = no chown. |
-| `fix_permissions` | boolean | `true` | Set 755 on folders and 644 on files after deploy. |
+| `fix_permissions` | boolean | `true` | Run `chmod -R u=rwX,go=rX` after deploy: folders 755, files 644. Files that already have an execute bit (for example `vendor/bin` tools) keep it and become 755. |
 | `backup` | boolean | `true` | Back up the server folders before deploy, and restore them if the deploy fails. |
 | `backup_dir` | string | `""` | Absolute backup folder on the server. Empty = `$HOME/.wp-deploy-backups`. |
 | `backup_keep` | number | `5` | Number of backups to keep. Only backup folders made by this workflow are removed. |
@@ -100,10 +105,31 @@ A longer example (production + development, plugin, Composer, npm) is in
 | `timeout_minutes` | number | `30` | Job timeout. |
 
 **Warning:** rsync runs with `--delete`. Every file in the target folder on the server that is not in your
-repository folder is deleted. So `theme_path` and `plugin_path` must point to **one** theme or plugin folder.
-The workflow refuses `.`, `wp-content`, `wp-content/themes`, `wp-content/plugins`, `wp-content/mu-plugins`,
-`wp-content/uploads`, `wp-admin` and `wp-includes`. If your theme is at the repository root, move it into a
-subfolder first.
+repository folder is deleted. So the workflow accepts **only** these forms (an allowlist):
+
+- `theme_path`: `wp-content/themes/<name>`
+- `plugin_path`: `wp-content/plugins/<name>` or `wp-content/mu-plugins/<name>`
+
+`<name>` may use `A-Z a-z 0-9 . _ -` and must not be `.` or `..`. `theme_path` and `plugin_path` must be
+different. Everything else is refused, for example `wp-content`, `wp-content/themes`, `wp-content/mu-plugins`,
+`wp-content/uploads/2026`, `wp-admin`, `wp-includes`, `../x`, or a trailing `/`.
+
+rsync gets a trailing `/` on both the source and the destination, so it changes only the contents of that one
+folder. Files next to it (for example a loader `.php` file in `wp-content/mu-plugins`) are never touched.
+If your theme is at the repository root, move it into `wp-content/themes/<name>` first.
+
+### One deploy at a time per site
+
+The deploy job uses the concurrency group `wp-deploy-<ssh_host>-<ssh_port>-<remote_path>` with
+`cancel-in-progress: false`. A second deploy to the same site waits until the first one ends.
+
+- The lock is per site, not per theme or plugin folder. A theme-only run and a theme + plugin run would get
+  different per-folder groups, but both write the same theme folder. A per-site lock stops that.
+- `ssh_host` is not a secret, so it can be in the group name. (`with:` cannot read `secrets`, so it can never
+  be one.)
+- GitHub concurrency groups work inside **one** repository. Two different repositories that deploy to the
+  same folder are not stopped. Deploy each site from one repository.
+- Use the same spelling of a server in every caller. `example.com` and its IP address are different groups.
 
 ## Secrets
 
@@ -112,9 +138,14 @@ subfolder first.
 | `SSH_PRIVATE_KEY` | yes | Private key of the deploy key pair. |
 | `SSH_KNOWN_HOSTS` | yes | The server's `known_hosts` line(s). The deploy stops if this is empty or the host key does not match. |
 
-Both can be repository secrets or environment secrets. The caller must always pass them by name
-(as in the example above). If the GitHub environment has a secret with the same name, the deploy job uses
-the environment secret.
+Both are `required: true`, and the deploy also stops if a value is empty.
+
+**Where to store them:** as **repository** secrets (or organization secrets). Pass them by name in
+`secrets:`, as in the example above. Do not store them only as environment secrets: the caller's `secrets:`
+block is read in the caller job, and a job that calls a reusable workflow cannot set `environment:`. So
+`${{ secrets.SSH_PRIVATE_KEY }}` there sees only repository and organization secrets, and an
+environment-only secret arrives empty. If production and development need different keys, use different
+repository secret names (for example `PROD_SSH_PRIVATE_KEY`) and pass them as `SSH_PRIVATE_KEY`.
 
 `secrets: inherit` also works, but only when your repository is in the same organization or enterprise
 as this one.
@@ -130,8 +161,11 @@ as this one.
 - All values go into scripts through `env:` and are quoted. There is no `eval`.
 - The private key is written with mode 600 and is deleted at the end of the job.
 - All actions are pinned to full commit SHAs.
-- Deploys to the same environment never run at the same time (`concurrency`).
-- Inputs are checked: paths must be relative and must not contain `..`, and `remote_path` must be absolute and not `/`.
+- Deploys to the same site (host + port + WordPress root) never run at the same time (`concurrency`).
+- Inputs are checked: `theme_path` and `plugin_path` must match the allowlist above, other paths must be
+  relative without `..`, `remote_path` must be absolute and not `/`, and `environment` must not be empty.
+- `tests/run.sh` runs the real validation and deploy scripts against bad paths and a local fake server.
+  CI runs it on every pull request.
 
 ## Versioning
 
@@ -154,7 +188,7 @@ Change the placeholder passwords before you use it.
 
 The old copy-paste files (`WP_Workflow.yml`, `theme-deploy.yaml`, `plugin-deploy.yml`,
 `general-deploy-theme_plugin.yml`, `theme-deploy-proddev-v2.yml`, `theme-plugin-deployment.yml`) were removed in 1.0.0.
-Use the reusable workflow instead. Move your SSH host, user and path into environment variables, and add the
+Use the reusable workflow instead. Move your SSH host, user and path into repository variables, the SSH secrets into repository secrets, and add the
 `SSH_KNOWN_HOSTS` secret.
 
 ## License

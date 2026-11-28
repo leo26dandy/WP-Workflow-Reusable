@@ -3,9 +3,13 @@
 #
 # Before the first run:
 # 1. Create GitHub environments "production" and "development"
-#    (Settings > Environments). Add required reviewers to "production".
-# 2. In EACH environment add the secrets SSH_PRIVATE_KEY and SSH_KNOWN_HOSTS.
-#    The deploy job runs in that environment, so it gets that environment's values.
+#    (Settings > Environments) in THIS repository. Add required reviewers to
+#    "production". The protection rules live here, in the calling repository.
+# 2. Add REPOSITORY (or organization) secrets (Settings > Secrets and
+#    variables > Actions > Secrets): PROD_SSH_PRIVATE_KEY, PROD_SSH_KNOWN_HOSTS,
+#    DEV_SSH_PRIVATE_KEY, DEV_SSH_KNOWN_HOSTS. Not environment secrets: a job
+#    that calls a reusable workflow cannot set "environment:", so its
+#    "secrets:" block cannot read environment secrets.
 # 3. Add REPOSITORY variables (Settings > Secrets and variables > Actions >
 #    Variables): PROD_SSH_HOST, PROD_SSH_USER, PROD_REMOTE_PATH, DEV_SSH_HOST,
 #    DEV_SSH_USER, DEV_REMOTE_PATH. (A job that calls a reusable workflow
@@ -32,11 +36,10 @@ jobs:
       plugin_path: wp-content/plugins/my-plugin
       composer_dir: wp-content/plugins/my-plugin
       npm_dir: wp-content/themes/my-theme
-    # Pass the secrets by name. Inside the reusable workflow the
-    # environment secret with the same name is used.
+    # Pass repository secrets by name.
     secrets:
-      SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
-      SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
+      SSH_PRIVATE_KEY: ${{ secrets.PROD_SSH_PRIVATE_KEY }}
+      SSH_KNOWN_HOSTS: ${{ secrets.PROD_SSH_KNOWN_HOSTS }}
 
   development:
     if: github.ref == 'refs/heads/dev'
@@ -49,5 +52,5 @@ jobs:
       theme_path: wp-content/themes/my-theme
       backup: false
     secrets:
-      SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
-      SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
+      SSH_PRIVATE_KEY: ${{ secrets.DEV_SSH_PRIVATE_KEY }}
+      SSH_KNOWN_HOSTS: ${{ secrets.DEV_SSH_KNOWN_HOSTS }}
