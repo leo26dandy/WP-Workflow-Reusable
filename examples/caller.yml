@@ -1,0 +1,44 @@
+# Example caller. Copy this file to .github/workflows/deploy.yml in your
+# WordPress repository and change the values.
+#
+# Before the first run:
+# 1. Create GitHub environments "production" and "development"
+#    (Settings > Environments). Add required reviewers to "production".
+# 2. In each environment add the secrets SSH_PRIVATE_KEY and SSH_KNOWN_HOSTS,
+#    and the variables SSH_HOST, SSH_USER and REMOTE_PATH.
+name: Deploy
+
+on:
+  push:
+    branches: [main, dev]
+
+permissions:
+  contents: read
+
+jobs:
+  production:
+    if: github.ref == 'refs/heads/main'
+    uses: leo26dandy/WP-Workflow-Reusable/.github/workflows/wp-deploy.yml@v1
+    with:
+      environment: production
+      ssh_host: ${{ vars.SSH_HOST }}
+      ssh_user: ${{ vars.SSH_USER }}
+      remote_path: ${{ vars.REMOTE_PATH }}
+      theme_path: wp-content/themes/my-theme
+      plugin_path: wp-content/plugins/my-plugin
+      composer_dir: wp-content/plugins/my-plugin
+      npm_dir: wp-content/themes/my-theme
+    # Environment secrets are read inside the reusable workflow.
+    secrets: inherit
+
+  development:
+    if: github.ref == 'refs/heads/dev'
+    uses: leo26dandy/WP-Workflow-Reusable/.github/workflows/wp-deploy.yml@v1
+    with:
+      environment: development
+      ssh_host: ${{ vars.SSH_HOST }}
+      ssh_user: ${{ vars.SSH_USER }}
+      remote_path: ${{ vars.REMOTE_PATH }}
+      theme_path: wp-content/themes/my-theme
+      backup: false
+    secrets: inherit

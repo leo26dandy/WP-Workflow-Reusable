@@ -1,35 +1,150 @@
-## Prerequisites
-- A WordPress website hosted on a VPS (Virtual Private Server)
-- A Git repository (e.g., GitHub, GitLab, etc.) containing your WordPress theme and/or plugin code
-- GitHub account and access to the repository
-- A private key file generated on your VPS server for authentication
+# WP-Workflow-Reusable
 
-## Step 1: Set up the GitHub Actions Workflow
-1. In your Git repository, navigate to the `.github/workflows` directory (create it if it doesn't exist).
-2. Create a new workflow file, e.g., `wordpress-deploy.yml`.
-3. Add the following content to the workflow file
-4. Replace the placeholders with the appropriate values:
-   - `THEME_DIR`: The directory containing your WordPress theme files.
-   - `PLUGIN_DIR`: The directory containing your WordPress plugin files.
-   - `VPS_HOST`: The hostname or IP address of your VPS server.
-   - `VPS_USER`: The username for your VPS server.
+A reusable GitHub Actions workflow that deploys a WordPress **theme**, a **plugin**, or both,
+to your own server with **SSH + rsync**.
 
-## Step 2: Add the VPS Private Key as a GitHub Secret
-1. In your GitHub repository, go to the "Settings" tab.
-2. In the left-hand menu, click on "Secrets".
-3. Click on "New repository secret".
-4. Name the secret `VPS_PRIVATE_KEY` and copy the contents of your VPS server's private key file.
+- Optional build steps: `composer install --no-dev` and `npm ci` + `npm run build`.
+- The server host key is always checked (`SSH_KNOWN_HOSTS` secret, `StrictHostKeyChecking yes`).
+- A backup is made on the server before each deploy. If the deploy fails, the backup is restored.
+- One `environment` input picks both the target and the GitHub environment rules, such as
+  required reviewers for production.
+- Optional `wp cache flush` with WP-CLI.
 
-## Step 3: Test the GitHub Actions Workflow
-1. Commit and push your changes to the `main` branch of your Git repository.
-2. Go to the "Actions" tab in your GitHub repository to see the progress of the deployment workflow.
-3. If the workflow completes successfully, your WordPress theme and/or plugin should be deployed to your VPS server.
+## How a deploy works
 
-## Step 4: Automate the Deployment Process
-1. Set up a trigger to automatically run the GitHub Actions workflow when you push changes to the `main` branch.
-2. Consider adding additional steps to the workflow, such as:
-   - Validating the WordPress theme and/or plugin code
-   - Performing unit tests
-   - Compressing and/or optimizing the deployed files
+1. Check the inputs and secrets.
+2. Optional: run Composer and npm in the folders you name.
+3. Connect over SSH and check the server host key.
+4. Copy the current theme or plugin folder on the server to a backup folder.
+5. `rsync --delete` the folder from your repository to the server (3 tries).
+6. Optional: set file modes (755 for folders, 644 for files), `chown`, and `wp cache flush`.
+7. If any step in 4 to 6 fails, restore the backup.
 
-By using a private key for authentication, you've improved the security of your CI/CD workflow. This ensures that your VPS server can be accessed without exposing a password, reducing the risk of unauthorized access.
+**Downtime note:** rsync writes into the live folder. During the copy (usually a few seconds), the site can
+see a mix of old and new files. This workflow does **not** do atomic releases, so it is not zero-downtime.
+
+## Quick start
+
+1. Make a deploy key pair on your computer (not on the server):
+   ```sh
+   ssh-keygen -t ed25519 -C "github-deploy" -f deploy_key -N ""
+   ```
+   Add `deploy_key.pub` to `~/.ssh/authorized_keys` of the deploy user on the server.
+2. Get the server host key, and **check its fingerprint** with your hosting provider or on the server itself:
+   ```sh
+   ssh-keyscan -p 22 your-server.example.com > known_hosts
+   ssh-keygen -lf known_hosts
+   ```
+   If the port is not 22, the lines start with `[your-server.example.com]:2222`. That is correct.
+3. In your WordPress repository, open **Settings > Environments**. Create `production` (add required
+   reviewers) and `development`. In each environment add:
+   - secret `SSH_PRIVATE_KEY`: the content of `deploy_key`
+   - secret `SSH_KNOWN_HOSTS`: the content of `known_hosts`
+   - variables `SSH_HOST`, `SSH_USER`, `REMOTE_PATH`
+4. Add `.github/workflows/deploy.yml` to your repository:
+
+```yaml
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  production:
+    uses: leo26dandy/WP-Workflow-Reusable/.github/workflows/wp-deploy.yml@v1
+    with:
+      environment: production
+      ssh_host: ${{ vars.SSH_HOST }}
+      ssh_user: ${{ vars.SSH_USER }}
+      remote_path: ${{ vars.REMOTE_PATH }}
+      theme_path: wp-content/themes/my-theme
+    secrets: inherit
+```
+
+A longer example (production + development, plugin, Composer, npm) is in
+[`examples/caller.yml`](examples/caller.yml).
+
+## Inputs
+
+| Input | Type | Default | Description |
+|---|---|---|---|
+| `environment` | string | required | GitHub environment name, for example `production`. It sets the protection rules and environment secrets. |
+| `ssh_host` | string | required | Server host name or IP. |
+| `ssh_user` | string | required | SSH user on the server. |
+| `ssh_port` | number | `22` | SSH port. |
+| `remote_path` | string | required | Absolute path of the WordPress root on the server (the folder with `wp-config.php`). |
+| `theme_path` | string | `""` | Theme folder, relative to the repo root **and** to `remote_path`, for example `wp-content/themes/my-theme`. |
+| `plugin_path` | string | `""` | Plugin folder, relative to the repo root **and** to `remote_path`. Set `theme_path`, `plugin_path`, or both. |
+| `composer_dir` | string | `""` | Folder to run `composer install --no-dev` in. Empty = skip. |
+| `php_version` | string | `"8.3"` | PHP version for Composer. |
+| `npm_dir` | string | `""` | Folder to run `npm ci` (or `npm install` without a lock file) in. Empty = skip. |
+| `npm_build_script` | string | `build` | npm script to run after install. Empty = no build. |
+| `node_version` | string | `"24"` | Node.js version for npm. |
+| `file_owner` | string | `""` | `user` or `user:group` for `sudo -n chown -R` after deploy. Empty = no chown. |
+| `fix_permissions` | boolean | `true` | Set 755 on folders and 644 on files after deploy. |
+| `backup` | boolean | `true` | Back up the server folders before deploy, and restore them if the deploy fails. |
+| `backup_dir` | string | `""` | Backup folder on the server. Empty = `$HOME/.wp-deploy-backups`. |
+| `backup_keep` | number | `5` | Number of backups to keep. |
+| `wp_cache_flush` | boolean | `false` | Run `wp cache flush` after deploy. WP-CLI must be installed on the server. |
+| `timeout_minutes` | number | `30` | Job timeout. |
+
+## Secrets
+
+| Secret | Required | Description |
+|---|---|---|
+| `SSH_PRIVATE_KEY` | yes | Private key of the deploy key pair. |
+| `SSH_KNOWN_HOSTS` | yes | The server's `known_hosts` line(s). The deploy stops if this is empty or the host key does not match. |
+
+Both can be repository secrets or environment secrets. Pass them with `secrets: inherit`, or by name:
+
+```yaml
+    secrets:
+      SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+      SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
+```
+
+If a secret with the same name exists in the GitHub environment, the environment secret is used.
+
+## Server requirements
+
+- SSH access with a key, and `bash`, `rsync` (3.0 or newer) and GNU `find` on the server.
+- Optional: WP-CLI (`wp`) for `wp_cache_flush`, and passwordless `sudo chown` for `file_owner`.
+
+## Security
+
+- The workflow asks only for `contents: read`.
+- All values go into scripts through `env:` and are quoted. There is no `eval`.
+- The private key is written with mode 600 and is deleted at the end of the job.
+- All actions are pinned to full commit SHAs.
+- Deploys to the same environment never run at the same time (`concurrency`).
+- Inputs are checked: paths must be relative and must not contain `..`, and `remote_path` must be absolute and not `/`.
+
+## Versioning
+
+Releases follow [Semantic Versioning](https://semver.org/).
+
+- `@v1`: moves to the newest `1.x.y` release. You get fixes and new features without breaking changes.
+- `@v1.0.0`: an exact release. It never changes.
+- `@<commit SHA>`: the safest choice for strict supply-chain rules.
+
+Changes are listed in [CHANGELOG.md](CHANGELOG.md).
+
+## Local development server (optional)
+
+[`examples/docker/docker-compose.yml`](examples/docker/docker-compose.yml) starts WordPress + MySQL for local tests.
+Change the placeholder passwords before you use it.
+
+## Moving from the old templates
+
+The old copy-paste files (`WP_Workflow.yml`, `theme-deploy.yaml`, `plugin-deploy.yml`,
+`general-deploy-theme_plugin.yml`, `theme-deploy-proddev-v2.yml`, `theme-plugin-deployment.yml`) were removed in 1.0.0.
+Use the reusable workflow instead. Move your SSH host, user and path into environment variables, and add the
+`SSH_KNOWN_HOSTS` secret.
+
+## License
+
+[MIT](LICENSE)

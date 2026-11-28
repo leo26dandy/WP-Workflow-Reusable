@@ -1,0 +1,372 @@
+# Reusable workflow: deploy a WordPress theme and/or plugin over SSH + rsync.
+# Call it from another repository:
+#   uses: leo26dandy/WP-Workflow-Reusable/.github/workflows/wp-deploy.yml@v1
+# See README.md for all inputs and secrets.
+name: WordPress deploy
+
+on:
+  workflow_call:
+    inputs:
+      environment:
+        description: GitHub environment name (for example production or development). It also sets the protection rules and environment secrets.
+        type: string
+        required: true
+      ssh_host:
+        description: Server host name or IP.
+        type: string
+        required: true
+      ssh_user:
+        description: SSH user on the server.
+        type: string
+        required: true
+      ssh_port:
+        description: SSH port.
+        type: number
+        default: 22
+      remote_path:
+        description: Absolute path of the WordPress root on the server (the folder with wp-config.php).
+        type: string
+        required: true
+      theme_path:
+        description: Theme folder, relative to the repo root and to remote_path (for example wp-content/themes/my-theme). Empty = no theme.
+        type: string
+        default: ""
+      plugin_path:
+        description: Plugin folder, relative to the repo root and to remote_path (for example wp-content/plugins/my-plugin). Empty = no plugin.
+        type: string
+        default: ""
+      composer_dir:
+        description: Folder to run "composer install --no-dev" in. Empty = skip.
+        type: string
+        default: ""
+      php_version:
+        description: PHP version for Composer.
+        type: string
+        default: "8.3"
+      npm_dir:
+        description: Folder to run "npm ci" (or "npm install") and the build script in. Empty = skip.
+        type: string
+        default: ""
+      npm_build_script:
+        description: npm script to run after install. Empty = no build.
+        type: string
+        default: build
+      node_version:
+        description: Node.js version for npm.
+        type: string
+        default: "24"
+      file_owner:
+        description: Optional "user:group" for "sudo -n chown -R" after deploy. Empty = no chown.
+        type: string
+        default: ""
+      fix_permissions:
+        description: Set 755 on folders and 644 on files after deploy.
+        type: boolean
+        default: true
+      backup:
+        description: Copy the current folders on the server before deploy, and restore them if the deploy fails.
+        type: boolean
+        default: true
+      backup_dir:
+        description: Backup folder on the server. Empty = $HOME/.wp-deploy-backups.
+        type: string
+        default: ""
+      backup_keep:
+        description: Number of backups to keep on the server.
+        type: number
+        default: 5
+      wp_cache_flush:
+        description: Run "wp cache flush" (WP-CLI must be installed on the server) after deploy.
+        type: boolean
+        default: false
+      timeout_minutes:
+        description: Job timeout in minutes.
+        type: number
+        default: 30
+    secrets:
+      SSH_PRIVATE_KEY:
+        description: Private key of the deploy key pair. Can also be an environment secret.
+        required: false
+      SSH_KNOWN_HOSTS:
+        description: The server's known_hosts line(s), from "ssh-keyscan" checked by you. Can also be an environment secret.
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    name: Deploy to ${{ inputs.environment }}
+    runs-on: ubuntu-24.04
+    # One value picks both the target and the protection rules, so a run
+    # cannot deploy to one environment under the rules of another.
+    environment: ${{ inputs.environment }}
+    timeout-minutes: ${{ inputs.timeout_minutes }}
+    concurrency:
+      group: wp-deploy-${{ inputs.environment }}
+      cancel-in-progress: false
+    defaults:
+      run:
+        shell: bash
+    env:
+      ENVIRONMENT: ${{ inputs.environment }}
+      SSH_HOST: ${{ inputs.ssh_host }}
+      SSH_USER: ${{ inputs.ssh_user }}
+      SSH_PORT: ${{ inputs.ssh_port }}
+      REMOTE_PATH: ${{ inputs.remote_path }}
+      THEME_PATH: ${{ inputs.theme_path }}
+      PLUGIN_PATH: ${{ inputs.plugin_path }}
+      COMPOSER_DIR: ${{ inputs.composer_dir }}
+      NPM_DIR: ${{ inputs.npm_dir }}
+      NPM_BUILD_SCRIPT: ${{ inputs.npm_build_script }}
+      FILE_OWNER: ${{ inputs.file_owner }}
+      FIX_PERMISSIONS: ${{ inputs.fix_permissions }}
+      BACKUP: ${{ inputs.backup }}
+      BACKUP_DIR: ${{ inputs.backup_dir }}
+      BACKUP_KEEP: ${{ inputs.backup_keep }}
+      WP_CACHE_FLUSH: ${{ inputs.wp_cache_flush }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Validate inputs
+        env:
+          HAS_KEY: ${{ secrets.SSH_PRIVATE_KEY != '' }}
+          HAS_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS != '' }}
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::$*"; exit 1; }
+
+          [[ "$HAS_KEY" == "true" ]] || fail "Secret SSH_PRIVATE_KEY is empty."
+          [[ "$HAS_KNOWN_HOSTS" == "true" ]] || fail "Secret SSH_KNOWN_HOSTS is empty. Host key checking is required."
+          [[ "$SSH_HOST" =~ ^[A-Za-z0-9._:-]+$ ]] || fail "ssh_host has invalid characters."
+          [[ "$SSH_USER" =~ ^[A-Za-z0-9._-]+$ ]] || fail "ssh_user has invalid characters."
+          [[ "$SSH_PORT" =~ ^[0-9]+$ ]] || fail "ssh_port must be a number."
+          [[ "$BACKUP_KEEP" =~ ^[1-9][0-9]*$ ]] || fail "backup_keep must be 1 or more."
+          [[ "$REMOTE_PATH" == /* && "$REMOTE_PATH" != "/" ]] || fail "remote_path must be an absolute path and not /."
+          [[ "$REMOTE_PATH" != *..* ]] || fail "remote_path must not contain '..'."
+          if [[ -n "$FILE_OWNER" ]]; then
+            [[ "$FILE_OWNER" =~ ^[A-Za-z0-9._-]+(:[A-Za-z0-9._-]+)?$ ]] || fail "file_owner must look like user or user:group."
+          fi
+          [[ -n "$THEME_PATH" || -n "$PLUGIN_PATH" ]] || fail "Set theme_path, plugin_path, or both."
+
+          check_dir() {
+            local name="$1" dir="$2"
+            [[ -z "$dir" ]] && return 0
+            [[ "$dir" != /* && "$dir" != *..* ]] || fail "$name must be relative and must not contain '..': $dir"
+            [[ -d "$dir" ]] || fail "$name not found in the repository: $dir"
+          }
+          check_dir theme_path "$THEME_PATH"
+          check_dir plugin_path "$PLUGIN_PATH"
+          check_dir composer_dir "$COMPOSER_DIR"
+          check_dir npm_dir "$NPM_DIR"
+          echo "Inputs are valid. Environment: $ENVIRONMENT"
+
+      - name: Set up PHP and Composer
+        if: inputs.composer_dir != ''
+        uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        with:
+          php-version: ${{ inputs.php_version }}
+          tools: composer:v2
+          coverage: none
+
+      - name: Install PHP dependencies
+        if: inputs.composer_dir != ''
+        run: |
+          set -euo pipefail
+          composer install --no-dev --optimize-autoloader --no-interaction --working-dir="$COMPOSER_DIR"
+
+      - name: Set up Node.js
+        if: inputs.npm_dir != ''
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ inputs.node_version }}
+          package-manager-cache: false
+
+      - name: Install Node.js dependencies and build
+        if: inputs.npm_dir != ''
+        run: |
+          set -euo pipefail
+          cd "$NPM_DIR"
+          if [[ -f package-lock.json ]]; then npm ci; else npm install; fi
+          if [[ -n "$NPM_BUILD_SCRIPT" ]]; then npm run "$NPM_BUILD_SCRIPT"; fi
+
+      - name: Set up SSH
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -p ~/.ssh
+          printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/deploy_key
+          printf '%s\n' "$SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          cat > ~/.ssh/config <<EOF
+          Host deploy-target
+            HostName $SSH_HOST
+            User $SSH_USER
+            Port $SSH_PORT
+            IdentityFile ~/.ssh/deploy_key
+            IdentitiesOnly yes
+            StrictHostKeyChecking yes
+            UserKnownHostsFile ~/.ssh/known_hosts
+            ConnectTimeout 30
+            ServerAliveInterval 15
+          EOF
+          ssh deploy-target true
+          echo "SSH connection works and the host key matches SSH_KNOWN_HOSTS."
+
+      - name: Deploy
+        id: deploy
+        run: |
+          set -euo pipefail
+
+          # Quote arguments for the remote shell.
+          q() { printf '%q ' "$@"; }
+          # Run one command on the server. Every argument is quoted.
+          # Expanding on the client side is intended here.
+          # shellcheck disable=SC2029
+          remote_cmd() { ssh deploy-target "$(q "$@")"; }
+          # Run a bash script (from stdin) on the server with quoted arguments.
+          # shellcheck disable=SC2029
+          remote_bash() { ssh deploy-target "bash -s -- $(q "$@")"; }
+
+          stamp="${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          # Pairs of: name, folder (relative to the repo root and to REMOTE_PATH).
+          targets=()
+          if [[ -n "$THEME_PATH" ]]; then targets+=(theme "$THEME_PATH"); fi
+          if [[ -n "$PLUGIN_PATH" ]]; then targets+=(plugin "$PLUGIN_PATH"); fi
+          # Same pairs with absolute server paths.
+          remote_targets=()
+          for ((i = 0; i < ${#targets[@]}; i += 2)); do
+            remote_targets+=("${targets[i]}" "$REMOTE_PATH/${targets[i + 1]}")
+          done
+
+          backup_done=false
+          success=false
+
+          rollback() {
+            echo "::error::Deploy failed. Restoring the backup ${stamp}."
+            remote_bash "$BACKUP_DIR" "$stamp" "${remote_targets[@]}" <<'REMOTE'
+          set -euo pipefail
+          root="${1:-$HOME/.wp-deploy-backups}"; stamp="$2"; shift 2
+          while [ "$#" -gt 0 ]; do
+            name="$1"; dir="$2"; shift 2
+            saved="$root/$stamp/$name"
+            if [ ! -d "$saved" ]; then
+              echo "No backup for $dir (first deploy). Left as it is."
+              continue
+            fi
+            # Copy first, then swap with two renames, so the live folder is never missing for long.
+            rm -rf "$dir.rollback-$stamp" "$dir.failed-$stamp"
+            cp -a "$saved" "$dir.rollback-$stamp"
+            if [ -e "$dir" ]; then mv "$dir" "$dir.failed-$stamp"; fi
+            mv "$dir.rollback-$stamp" "$dir"
+            rm -rf "$dir.failed-$stamp"
+            echo "Restored $dir"
+          done
+          REMOTE
+          }
+
+          on_exit() {
+            local rc=$?
+            if [[ "$success" != true ]]; then
+              echo "status=failed" >> "$GITHUB_OUTPUT"
+              if [[ "$backup_done" == true ]]; then
+                rollback || echo "::error::Rollback failed. Check the server by hand. Backup: ${stamp}"
+              fi
+            fi
+            exit "$rc"
+          }
+          trap on_exit EXIT
+
+          if [[ "$BACKUP" == "true" ]]; then
+            echo "Creating backup ${stamp} on the server..."
+            remote_bash "$BACKUP_DIR" "$stamp" "$BACKUP_KEEP" "${remote_targets[@]}" <<'REMOTE'
+          set -euo pipefail
+          root="${1:-$HOME/.wp-deploy-backups}"; stamp="$2"; keep="$3"; shift 3
+          mkdir -p "$root/$stamp"
+          while [ "$#" -gt 0 ]; do
+            name="$1"; dir="$2"; shift 2
+            if [ -d "$dir" ]; then
+              cp -a "$dir" "$root/$stamp/$name"
+              echo "Backed up $dir"
+            else
+              echo "No existing $dir (first deploy)."
+            fi
+          done
+          # Keep only the newest backups.
+          find "$root" -mindepth 1 -maxdepth 1 -type d -printf '%T@ %p\n' \
+            | sort -rn | tail -n +"$((keep + 1))" | cut -d' ' -f2- \
+            | while IFS= read -r old; do rm -rf -- "$old"; done
+          REMOTE
+            backup_done=true
+          fi
+
+          rsync_args=(
+            --archive --compress --delete --human-readable --stats
+            --secluded-args --timeout=300
+            --exclude=.git --exclude=.github --exclude=.gitignore
+            --exclude=node_modules/ --exclude='.env*' --exclude='*.log'
+            --exclude=.DS_Store
+          )
+
+          for ((i = 0; i < ${#targets[@]}; i += 2)); do
+            name="${targets[i]}"; src="${targets[i + 1]}"; dest="$REMOTE_PATH/$src"
+            echo "Deploying $name: $src -> $dest"
+            remote_cmd mkdir -p "$dest"
+            for attempt in 1 2 3; do
+              if rsync "${rsync_args[@]}" "$src/" "deploy-target:$dest/"; then
+                break
+              fi
+              if [[ "$attempt" -eq 3 ]]; then
+                echo "::error::rsync failed 3 times for $name."
+                exit 1
+              fi
+              echo "rsync attempt $attempt failed. Retrying in 10 seconds..."
+              sleep 10
+            done
+
+            if [[ "$FIX_PERMISSIONS" == "true" ]]; then
+              remote_cmd find "$dest" -type d -exec chmod 755 {} +
+              remote_cmd find "$dest" -type f -exec chmod 644 {} +
+            fi
+            if [[ -n "$FILE_OWNER" ]]; then
+              remote_cmd sudo -n chown -R "$FILE_OWNER" "$dest" \
+                || echo "::warning::Could not chown $dest to $FILE_OWNER (sudo -n failed)."
+            fi
+          done
+
+          if [[ "$WP_CACHE_FLUSH" == "true" ]]; then
+            remote_cmd wp --path="$REMOTE_PATH" cache flush \
+              || echo "::warning::wp cache flush failed. Is WP-CLI installed on the server?"
+          fi
+
+          success=true
+          echo "status=success" >> "$GITHUB_OUTPUT"
+          echo "Deploy finished."
+
+      - name: Remove SSH key
+        if: always()
+        run: rm -f ~/.ssh/deploy_key
+
+      - name: Summary
+        if: always()
+        env:
+          DEPLOY_STATUS: ${{ steps.deploy.outputs.status || 'not run' }}
+        run: |
+          set -euo pipefail
+          {
+            echo "## WordPress deploy"
+            echo ""
+            echo "| Item | Value |"
+            echo "|---|---|"
+            echo "| Environment | ${ENVIRONMENT} |"
+            echo "| Theme | ${THEME_PATH:-none} |"
+            echo "| Plugin | ${PLUGIN_PATH:-none} |"
+            echo "| Commit | ${GITHUB_SHA} |"
+            echo "| Status | ${DEPLOY_STATUS} |"
+          } >> "$GITHUB_STEP_SUMMARY"
