@@ -99,10 +99,15 @@ A longer example (production + development, plugin, Composer, npm) is in
 | `file_owner` | string | `""` | `user` or `user:group` for `sudo -n chown -R` after deploy. Empty = no chown. |
 | `fix_permissions` | boolean | `true` | Run `chmod -R u=rwX,go=rX` after deploy: folders 755, files 644. Files that already have an execute bit (for example `vendor/bin` tools) keep it and become 755. |
 | `backup` | boolean | `true` | Back up the server folders before deploy, and restore them if the deploy fails. |
-| `backup_dir` | string | `""` | Absolute backup folder on the server. Empty = `$HOME/.wp-deploy-backups`. |
-| `backup_keep` | number | `5` | Number of backups to keep. Only backup folders made by this workflow are removed. |
+| `backup_dir` | string | `""` | Absolute backup folder on the server. Empty = `$HOME/.wp-deploy-backups`. Each backup is a folder `wpd-<run id>-<attempt>`. |
+| `backup_keep` | number | `5` | Number of backups to keep. Only `wpd-<run id>-<attempt>` folders are removed, so other folders in a custom `backup_dir` are never deleted. |
 | `wp_cache_flush` | boolean | `false` | Run `wp cache flush` after deploy. WP-CLI must be installed on the server. |
 | `timeout_minutes` | number | `30` | Job timeout. |
+
+**Warning: check the spelling of `environment`.** If the name does not match an existing environment in your
+repository (for example `prodution`), GitHub silently creates a **new** environment with that name. It has no
+required reviewers and no protection rules, so the deploy runs without approval. The workflow refuses only an
+empty or space-only name; it cannot detect a typo.
 
 **Warning:** rsync runs with `--delete`. Every file in the target folder on the server that is not in your
 repository folder is deleted. So the workflow accepts **only** these forms (an allowlist):
@@ -170,6 +175,8 @@ as this one.
 ## Security
 
 - The workflow asks only for `contents: read`.
+- `ssh_host` is not a secret. It shows in the run UI (job name, concurrency group) and in the logs. In a
+  **public** caller repository, anyone can see the server host.
 - All values go into scripts through `env:` and are quoted. There is no `eval`.
 - The private key is written with mode 600 and is deleted at the end of the job.
 - All actions are pinned to full commit SHAs.

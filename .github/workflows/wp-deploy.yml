@@ -144,8 +144,9 @@ jobs:
           set -euo pipefail
           fail() { echo "::error::$*"; exit 1; }
 
-          # An empty environment would run the job with no protection rules.
-          [[ -n "$ENVIRONMENT" ]] || fail "environment is empty. Set it to a GitHub environment of the calling repository."
+          # An empty (or only-space) environment would run the job with no protection rules.
+          [[ "$ENVIRONMENT" =~ [^[:space:]] ]] \
+            || fail "environment is empty or only spaces. Set it to a GitHub environment of the calling repository."
           [[ "$HAS_KEY" == "true" ]] || fail "Secret SSH_PRIVATE_KEY is empty."
           [[ "$HAS_KNOWN_HOSTS" == "true" ]] || fail "Secret SSH_KNOWN_HOSTS is empty. Host key checking is required."
           [[ "$SSH_HOST" =~ ^[A-Za-z0-9._:-]+$ ]] || fail "ssh_host has invalid characters."
@@ -264,7 +265,8 @@ jobs:
           # shellcheck disable=SC2029
           remote_bash() { ssh deploy-target "bash -s -- $(q "$@")"; }
 
-          stamp="${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          # The "wpd-" prefix marks folders made by this workflow. Pruning touches only those.
+          stamp="wpd-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           # Pairs of: name, folder (relative to the repo root and to REMOTE_PATH).
           targets=()
           if [[ -n "$THEME_PATH" ]]; then targets+=(theme "$THEME_PATH"); fi
@@ -328,8 +330,9 @@ jobs:
               echo "No existing $dir (first deploy)."
             fi
           done
-          # Keep only the newest backups. Only folders made by this workflow (<run id>-<attempt>) are removed.
-          find "$root" -mindepth 1 -maxdepth 1 -type d -regextype posix-extended -regex '.*/[0-9]+-[0-9]+' -printf '%T@ %p\n' \
+          # Keep only the newest backups. Only folders made by this workflow (wpd-<run id>-<attempt>)
+          # are removed. Other folders in a custom backup_dir are never touched.
+          find "$root" -mindepth 1 -maxdepth 1 -type d -regextype posix-extended -regex '.*/wpd-[0-9]+-[0-9]+' -printf '%T@ %p\n' \
             | sort -rn | tail -n +"$((keep + 1))" | cut -d' ' -f2- \
             | while IFS= read -r old; do rm -rf -- "$old"; done
           REMOTE

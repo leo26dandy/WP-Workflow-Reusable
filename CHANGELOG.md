@@ -3,6 +3,12 @@
 All notable changes are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/),
 and versions follow [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Planned for v1.1
+- Stop overlapping deploys from **different** caller repositories to the same site. GitHub concurrency groups
+  work only inside one repository, so today two repositories can deploy to the same folder at the same time.
+
 ## [1.0.0] - not released yet
 
 ### Added
@@ -41,5 +47,9 @@ and versions follow [Semantic Versioning](https://semver.org/).
 - `theme_path` and `plugin_path` are an allowlist: `wp-content/themes/<name>`, `wp-content/plugins/<name>` or
   `wp-content/mu-plugins/<name>`, with `<name>` not `.` or `..`, and the two must differ. Any other path is
   refused, so `rsync --delete` cannot run on a shared folder.
-- An empty `environment` input is refused, so the job never runs without environment protection.
+- An empty or space-only `environment` input is refused, so the job never runs without environment
+  protection. The README warns that a typo in the name creates a new, unprotected environment.
+- Backup folders are named `wpd-<run id>-<attempt>`, and pruning matches only that name. Other folders in a
+  custom `backup_dir` are never deleted.
+- The README says that `ssh_host` shows in the run UI and logs of public caller repositories.
 - `remote_path` with a trailing `/` is refused.

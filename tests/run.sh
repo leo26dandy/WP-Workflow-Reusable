@@ -77,6 +77,8 @@ validate fail wp-content/themes/my-theme wp-content/themes/my-theme "must be dif
 validate fail wp-content/themes/missing "" "not found in the repository"
 validate fail "" "" "Set theme_path, plugin_path, or both"
 validate fail wp-content/themes/my-theme "" "environment is empty" ""
+validate fail wp-content/themes/my-theme "" "environment is empty" " "
+validate fail wp-content/themes/my-theme "" "environment is empty" $' \t '
 
 # ---------- Deploy (fake ssh, real rsync) ----------
 
@@ -106,11 +108,19 @@ exec bash -c "$*"
 EOF
 chmod +x "$work/bin/ssh"
 
+# Backup folder with old workflow backups and the user's own folders.
+# With BACKUP_KEEP=2 the prune keeps the new backup and wpd-2-1 only.
+b="$work/backups"
+mkdir -p "$b/wpd-1-1" "$b/wpd-2-1" "$b/2024-01" "$b/my-notes" "$b/wpd-old"
+touch -d '5 days ago' "$b/2024-01" "$b/my-notes" "$b/wpd-old"
+touch -d '3 days ago' "$b/wpd-1-1"
+touch -d '2 days ago' "$b/wpd-2-1"
+
 rc=0
 (cd "$src" && env PATH="$work/bin:$PATH" GITHUB_RUN_ID=100 GITHUB_RUN_ATTEMPT=1 \
   GITHUB_OUTPUT="$work/output" REMOTE_PATH="$server" \
   THEME_PATH=wp-content/themes/my-theme PLUGIN_PATH=wp-content/mu-plugins/my-mu \
-  BACKUP=true BACKUP_DIR="$work/backups" BACKUP_KEEP=5 FIX_PERMISSIONS=true \
+  BACKUP=true BACKUP_DIR="$b" BACKUP_KEEP=2 FIX_PERMISSIONS=true \
   FILE_OWNER="" WP_CACHE_FLUSH=false bash -e "$work/deploy.sh") > "$work/deploy.log" 2>&1 || rc=$?
 if [[ "$rc" -ne 0 ]]; then
   sed 's/::error::/error: /' "$work/deploy.log"
@@ -134,7 +144,12 @@ check "no nested my-mu/my-mu folder" test ! -e "$mu/my-mu/my-mu"
 check "plain file becomes 644" test "$(mode "$th/my-theme/style.css")" = 644
 check "executable file keeps x (755)" test "$(mode "$th/my-theme/vendor/bin/tool")" = 755
 check "folder becomes 755" test "$(mode "$th/my-theme/vendor/bin")" = 755
-check "backup holds the old mu-plugin" test -f "$work/backups/100-1/plugin/stale.php"
+check "backup holds the old mu-plugin" test -f "$b/wpd-100-1/plugin/stale.php"
+check "prune keeps the newest older backup" test -d "$b/wpd-2-1"
+check "prune removes the oldest wpd- backup" test ! -e "$b/wpd-1-1"
+check "prune keeps a user folder that looks like a date" test -d "$b/2024-01"
+check "prune keeps a user folder" test -d "$b/my-notes"
+check "prune keeps a wpd- folder that is not <id>-<attempt>" test -d "$b/wpd-old"
 
 # ---------- Concurrency ----------
 
